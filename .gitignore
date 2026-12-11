@@ -1,0 +1,5 @@
+.env
+.fleet.env
+__pycache__/
+.venv/
+*.pdf

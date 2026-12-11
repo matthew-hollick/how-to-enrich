@@ -1,0 +1,447 @@
+# Taskfile for the FTD -> Elastic Agent -> Elasticsearch enrichment demo.
+#
+# Run `task --list` (or `task -l`) to see all tasks with their docs.
+#
+# Flow:
+#   task deps        install httpie via uv
+#   task up          start ES + Kibana
+#   task bootstrap   run every Fleet setup API call, bring up fleet-server+agent
+#   task enrich:apply VERSION=1   create versioned enrich policy + custom pipeline
+#   task gen         stream FTD syslog to the agent on udp/5514
+#
+# Conventions:
+#   - One Task target per API call; requests are sent with httpie, responses
+#     parsed with jq. Auth is the 'elastic' superuser (dev rig, no TLS).
+#   - Dynamic values produced by API calls (policy ids, tokens, package
+#     version) are persisted to .fleet.env and sourced by later tasks.
+#   - STACK_VERSION below is the single source of truth for image tags;
+#     it is exported so `docker compose` sees it.
+
+version: "3"
+
+vars:
+  # Elastic Stack version used for all docker images.
+  STACK_VERSION: "9.6.0"
+
+  ES_URL: http://localhost:9200
+  KIBANA_URL: http://localhost:5601
+  LOGSIM_REPO: git+https://github.com/matthew-hollick/log-simulators
+
+  # Defaults for `task gen` (CLI overrides: task gen RATE=50 DURATION=5m SEED=7)
+  RATE: "10"
+  DURATION: "60s"
+  SEED: ""
+
+  # Prefer the docker CLI plugin; fall back to the standalone docker-compose
+  # binary (installed by mise).
+  COMPOSE:
+    sh: docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose"
+
+env:
+  STACK_VERSION: "{{.STACK_VERSION}}"
+
+dotenv: [".env"]
+
+tasks:
+  # ---------------------------------------------------------------- setup
+
+  deps:
+    desc: Install CLI dependencies (httpie) via uv and init .fleet.env
+    cmds:
+      - uv tool install httpie --quiet || uv tool upgrade httpie --quiet
+      - touch .fleet.env
+
+  env:set:
+    desc: |
+      Internal helper: env:set KEY=foo VALUE=bar writes/updates a line in
+      .fleet.env. Used by tasks that capture values from API responses.
+    internal: false
+    cmds:
+      - sed -i '/^{{.KEY}}=/d' .fleet.env && echo '{{.KEY}}={{.VALUE}}' >> .fleet.env
+
+  # ----------------------------------------------------------- docker
+
+  up:
+    desc: Start Elasticsearch + Kibana and wait until healthy
+    cmds:
+      - "{{.COMPOSE}} up -d es01 --wait"
+      - task es:health
+      - task kibana:password
+      - "{{.COMPOSE}} up -d kibana --wait"
+    requires:
+      vars: [ELASTIC_PASSWORD]
+
+  kibana:password:
+    desc: |
+      POST /_security/user/kibana_system/_password - set the kibana_system
+      password to KIBANA_PASSWORD from .env so Kibana can connect. Must run
+      after ES is up and before the kibana container can start.
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        POST "{{.ES_URL}}/_security/user/kibana_system/_password" \
+        password="{{.KIBANA_PASSWORD}}"
+
+  up:fleet-server:
+    desc: Start Fleet Server (needs FLEET_SERVER_POLICY_ID + FLEET_SERVER_SERVICE_TOKEN from bootstrap tasks)
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        {{.COMPOSE}} up -d fleet-server --wait
+
+  up:agent:
+    desc: Start the Elastic Agent (needs FLEET_ENROLLMENT_TOKEN from fleet:enrollment-token)
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        {{.COMPOSE}} up -d agent --wait
+
+  down:
+    desc: Stop all containers (volumes/data preserved)
+    cmds:
+      - "{{.COMPOSE}} down"
+
+  clean:
+    desc: Stop containers AND delete all data volumes + .fleet.env
+    cmds:
+      - "{{.COMPOSE}} down -v"
+      - rm -f .fleet.env
+
+  ps:
+    desc: Show container status
+    cmds:
+      - "{{.COMPOSE}} ps"
+
+  # ---------------------------------------------------- elasticsearch api
+
+  es:health:
+    desc: GET /_cluster/health - wait for ES to reach at least yellow (retries while the security index allocates)
+    cmds:
+      - |
+        for i in $(seq 1 60); do
+          http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+            GET "{{.ES_URL}}/_cluster/health?wait_for_status=yellow&timeout=60s" \
+            2>/dev/null | jq -e '.status == "green" or .status == "yellow"' && exit 0
+          sleep 2
+        done
+        echo "ES did not become healthy in time"; exit 1
+
+  # ---------------------------------------------------------- fleet api
+
+  fleet:setup:
+    desc: POST /api/fleet/setup - initialise Fleet inside Kibana
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        POST "{{.KIBANA_URL}}/api/fleet/setup" kbn-xsrf:true
+
+  fleet:settings:
+    desc: |
+      POST /api/fleet/fleet_server_hosts - register http://fleet-server:8220
+      as the default Fleet Server host for agent policies.
+    cmds:
+      - |
+        HOST_ID=$(http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/fleet_server_hosts" kbn-xsrf:true \
+          name="fleet-server" host_urls:='["http://fleet-server:8220"]' is_default:=true \
+          | jq -r '.item.id')
+        echo "fleet server host: $HOST_ID"
+        task env:set KEY=FLEET_SERVER_HOST_ID VALUE="$HOST_ID"
+
+  fleet:output-default:
+    desc: |
+      PUT /api/fleet/outputs/{id} - point the default output at http://es01:9200
+      so agent data lands in our single-node cluster over plain HTTP.
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        OUTPUT_ID=$(http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          GET "{{.KIBANA_URL}}/api/fleet/outputs" kbn-xsrf:true \
+          | jq -r '.items[] | select(.is_default) | .id')
+        echo "default output id: $OUTPUT_ID"
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          PUT "{{.KIBANA_URL}}/api/fleet/outputs/$OUTPUT_ID" kbn-xsrf:true \
+          hosts:='["http://es01:9200"]'
+
+  fleet:policy-fleet-server:
+    desc: |
+      POST /api/fleet/agent_policies - create the policy Fleet Server will run
+      under (has_fleet_server: true). Stores FLEET_SERVER_POLICY_ID in .fleet.env.
+      Idempotent: si la policy ya existe (409), recupera su id por GET.
+    cmds:
+      - |
+        ID=$(http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/agent_policies" kbn-xsrf:true \
+          name="fleet-server-policy" namespace="default" has_fleet_server:=true \
+          | jq -r '.item.id // empty')
+        if [ -z "$ID" ]; then
+          ID=$(http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+            GET "{{.KIBANA_URL}}/api/fleet/agent_policies" kbn-xsrf:true \
+            | jq -r '.items[] | select(.name=="fleet-server-policy") | .id')
+        fi
+        echo "fleet-server policy: $ID"
+        task env:set KEY=FLEET_SERVER_POLICY_ID VALUE="$ID"
+
+  fleet:service-token:
+    desc: |
+      POST /_security/service/elastic/fleet-server/credential/token -
+      mint a service token Fleet Server uses to talk to ES.
+      Stores FLEET_SERVER_SERVICE_TOKEN in .fleet.env.
+      Idempotent: el valor de un token existente no se puede releer, asi que
+      borra y recrea el token 'fleet-server' (los contenedores usan el nuevo).
+    cmds:
+      - |
+        http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          DELETE "{{.ES_URL}}/_security/service/elastic/fleet-server/credential/token/fleet-server" || true
+        TOKEN=$(http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.ES_URL}}/_security/service/elastic/fleet-server/credential/token/fleet-server" \
+          | jq -r '.token.value')
+        task env:set KEY=FLEET_SERVER_SERVICE_TOKEN VALUE="$TOKEN"
+        echo "service token stored"
+
+  fleet:policy-ftd:
+    desc: |
+      POST /api/fleet/agent_policies - create the agent policy that the FTD
+      syslog agent will join. Stores FTD_POLICY_ID in .fleet.env.
+      Idempotent: si la policy ya existe (409), recupera su id por GET.
+    cmds:
+      - |
+        ID=$(http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/agent_policies" kbn-xsrf:true \
+          name="ftd-policy" namespace="default" \
+          | jq -r '.item.id // empty')
+        if [ -z "$ID" ]; then
+          ID=$(http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+            GET "{{.KIBANA_URL}}/api/fleet/agent_policies" kbn-xsrf:true \
+            | jq -r '.items[] | select(.name=="ftd-policy") | .id')
+        fi
+        echo "ftd agent policy: $ID"
+        task env:set KEY=FTD_POLICY_ID VALUE="$ID"
+
+  fleet:package-info:
+    desc: |
+      GET /api/fleet/epm/packages/cisco_ftd - inspect the Cisco FTD
+      integration package. Stores CISCO_FTD_VERSION in .fleet.env and prints
+      the UDP input's configurable vars (useful when the package policy call
+      needs adjusting for a new package version).
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          GET "{{.KIBANA_URL}}/api/fleet/epm/packages/cisco_ftd" kbn-xsrf:true > /tmp/cisco_ftd_pkg.json
+        VER=$(jq -r '.item.version // .item.latestVersion' /tmp/cisco_ftd_pkg.json)
+        task env:set KEY=CISCO_FTD_VERSION VALUE="$VER"
+        echo "cisco_ftd package version: $VER"
+        jq '[.item.policy_templates[].inputs[]? | select(.type=="udp") | .vars | keys]' /tmp/cisco_ftd_pkg.json
+
+  fleet:package-install:
+    desc: |
+      POST /api/fleet/epm/packages/cisco_ftd/{version} - install the Cisco FTD
+      integration assets (dashboards, ingest pipelines, templates) into ES.
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/epm/packages/cisco_ftd/$CISCO_FTD_VERSION" \
+          kbn-xsrf:true force:=false
+
+  fleet:package-policy:
+    desc: |
+      POST /api/fleet/package_policies - attach the Cisco FTD integration to
+      the ftd agent policy, enabling the UDP syslog input on port 5514.
+      Note: input var names mirror the package spec; check `task
+      fleet:package-info` output if a new package version rejects this body.
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/package_policies" kbn-xsrf:true \
+          name="cisco-ftd-syslog" namespace="default" policy_id="$FTD_POLICY_ID" \
+          package:="{\"name\":\"cisco_ftd\",\"version\":\"$CISCO_FTD_VERSION\"}" \
+          inputs:='[{"type":"udp","enabled":true,"streams":[{"enabled":true,"data_stream":{"type":"logs","dataset":"cisco_ftd.log"},"vars":{"udp_host":{"value":"0.0.0.0","type":"text"},"udp_port":{"value":5514,"type":"integer"},"tags":{"value":["cisco-ftd","forwarded"],"type":"text"},"preserve_original_event":{"value":false,"type":"bool"},"private_is_internal":{"value":true,"type":"bool"}}}]}]'
+
+  fleet:enrollment-token:
+    desc: |
+      POST /api/fleet/enrollment_api_keys - create an enrollment token for the
+      ftd agent policy. Stores FLEET_ENROLLMENT_TOKEN in .fleet.env.
+    cmds:
+      - |
+        set -a; . ./.fleet.env; set +a
+        TOKEN=$(http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.KIBANA_URL}}/api/fleet/enrollment_api_keys" kbn-xsrf:true \
+          policy_id="$FTD_POLICY_ID" \
+          | jq -r '.item.api_key')
+        task env:set KEY=FLEET_ENROLLMENT_TOKEN VALUE="$TOKEN"
+        echo "enrollment token stored"
+
+  # --------------------------------------------------------- enrich api
+  #
+  # Enrichment is versioned: VERSION refers to enrich/networks-vN.json.
+  # Each version gets its own enrich index (enrich-networks-N) and policy
+  # (networks-vN). The logs-cisco_ftd.log@custom pipeline is repointed at the
+  # new policy - a pipeline update, not a data-stream change, so nothing is
+  # dropped or reindexed.
+
+  enrich:index-create:
+    desc: |
+      PUT /enrich-networks-{VERSION} - create the enrich source index for
+      policy version VERSION (default 1). Mapping: 'net' as ip_range plus
+      name/colour/contact keywords.
+    vars:
+      VERSION: "1"
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        PUT "{{.ES_URL}}/enrich-networks-{{.VERSION}}" \
+        mappings:='{"properties":{"net":{"type":"ip_range"},"name":{"type":"keyword"},"colour":{"type":"keyword"},"contact":{"type":"keyword"}}}'
+
+  enrich:index-fill:
+    desc: |
+      POST /_bulk - load the CIDR->network documents from
+      enrich/networks-v{VERSION}.json into enrich-networks-{VERSION}.
+    vars:
+      VERSION: "1"
+    cmds:
+      - |
+        BODY=$(jq -c '.[] | {index:{}}, .' enrich/networks-v{{.VERSION}}.json)
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          POST "{{.ES_URL}}/enrich-networks-{{.VERSION}}/_bulk?refresh=true" \
+          Content-Type:application/x-ndjson --raw "$BODY"$'\n'
+
+  enrich:policy-put:
+    desc: |
+      PUT /_enrich/policy/networks-v{VERSION} - define a 'range' enrich policy
+      matching source/dest IPs against the 'net' ip_range field, enriching
+      with name/colour/contact.
+    vars:
+      VERSION: "1"
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        PUT "{{.ES_URL}}/_enrich/policy/networks-v{{.VERSION}}" \
+        range:='{"indices":"enrich-networks-{{.VERSION}}","match_field":"net","enrich_fields":["name","colour","contact"]}'
+
+  enrich:policy-execute:
+    desc: |
+      POST /_enrich/policy/networks-v{VERSION}/_execute - materialise the
+      enrich index (builds the .enrich-* lookup the processor reads).
+    vars:
+      VERSION: "1"
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        POST "{{.ES_URL}}/_enrich/policy/networks-v{{.VERSION}}/_execute"
+
+  pipeline:put:
+    desc: |
+      PUT /_ingest/pipeline/logs-cisco_ftd.log@custom - the '@custom' hook is
+      invoked automatically at the end of the integration's pipeline. Adds an
+      enrich processor on source.ip and destination.ip using policy
+      networks-v{VERSION} -> source.network / destination.network.
+      max_matches 1 and on_failure handlers keep documents flowing even when
+      an IP matches nothing or enrichment breaks. Two 'set' fallbacks then
+      write network.name "unknown" when the IP matched no CIDR.
+    vars:
+      VERSION: "1"
+    cmds:
+      - |
+        http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        PUT "{{.ES_URL}}/_ingest/pipeline/logs-cisco_ftd.log@custom" \
+        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name=unknown" \
+        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}}]'
+
+  enrich:apply:
+    desc: |
+      Apply enrich policy version VERSION end to end: create index, fill it,
+      put + execute the policy, repoint the @custom pipeline.
+      Usage: task enrich:apply VERSION=2
+    vars:
+      VERSION: "1"
+    cmds:
+      - task enrich:index-create VERSION={{.VERSION}}
+      - task enrich:index-fill VERSION={{.VERSION}}
+      - task enrich:policy-put VERSION={{.VERSION}}
+      - task enrich:policy-execute VERSION={{.VERSION}}
+      - task pipeline:put VERSION={{.VERSION}}
+
+  # ---------------------------------------------------- orchestration
+
+  bootstrap:
+    desc: |
+      Full Fleet bootstrap: fleet setup, fleet-server policy + service token,
+      start fleet-server, create ftd policy, install cisco_ftd package,
+      attach package policy, mint enrollment token, start agent.
+    cmds:
+      - task fleet:setup
+      - task fleet:settings
+      - task fleet:output-default
+      - task fleet:policy-fleet-server
+      - task fleet:service-token
+      - task up:fleet-server
+      - task fleet:policy-ftd
+      - task fleet:package-info
+      - task fleet:package-install
+      - task fleet:package-policy
+      - task fleet:enrollment-token
+      - task up:agent
+
+  # ------------------------------------------------------- log generator
+
+  gen:
+    desc: |
+      Stream Cisco FTD security-event syslog (430001-430005) to the agent's
+      UDP input. Runs logsim-ftd from the matthew-hollick/log-simulators repo
+      via uvx - no local install.
+      Vars: RATE (events/sec, default 10), DURATION (e.g. 60s, 5m; default 60s),
+      SEED for reproducible output.
+    cmds:
+      - |
+        uvx --from "{{.LOGSIM_REPO}}" logsim-ftd --syslog-header \
+        --rate "{{.RATE}}" --duration "{{.DURATION}}" \
+        {{if .SEED}}--seed "{{.SEED}}"{{end}} \
+        --output "udp://localhost:{{.SYSLOG_PORT}}"
+
+  verify:
+    desc: |
+      Spot-check: count docs in logs-cisco_ftd.log-* and show one enriched
+      document's source.network fields.
+    cmds:
+      - |
+        http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+        GET "{{.ES_URL}}/logs-cisco_ftd.log-default/_count"
+      - |
+        http --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
+          GET "{{.ES_URL}}/logs-cisco_ftd.log-default/_search" size==1 \
+          | jq '.hits.hits[0]._source | {source: .source, destination: .destination}'
+
+  # ----------------------------------------------------------- docs
+
+  readme:
+    desc: |
+      Regenerate README.md listing every task target with its description
+      (from `task --list-all --json`). Run after adding/changing tasks.
+    cmds:
+      - |
+        {
+          echo "# how-to-enrich"
+          echo
+          echo "Cisco FTD syslog -> Elastic Agent (cisco_ftd integration) -> Elasticsearch"
+          echo "with CIDR-based IP enrichment (versioned enrich policies)."
+          echo
+          echo "Quick start: \`task deps && task up && task bootstrap && task enrich:apply && task gen\`"
+          echo
+          echo "<!-- GENERATED by \`task readme\` - do not edit the task table below -->"
+          echo
+          echo "| Task | Description |"
+          echo "| ---- | ----------- |"
+          task --list-all --json \
+            | jq -r '.tasks[] | select(.internal != true) | "| `" + .name + "` | " + (.desc // "" | gsub("\n"; " ")) + " |"'
+        } > README.md
+        echo "README.md regenerated"
+
+  doc:
+    desc: |
+      Compile HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.typ to a PDF
+      (HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.pdf, A4 narrow margins).
+      Requires typst (mise global). Run after editing the .typ file.
+    cmds:
+      - typst compile HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.typ HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.pdf

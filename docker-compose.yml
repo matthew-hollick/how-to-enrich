@@ -1,0 +1,156 @@
+# Single-node Elastic stack + Fleet Server + Elastic Agent.
+#
+# Adapted from Elastic's official docker-compose example
+# (install-elasticsearch-docker-compose.md), simplified for a local test rig:
+#   - one ES node instead of three
+#   - HTTP only, no TLS (per project decision - do NOT use in production)
+#   - Kibana authenticates to ES as the 'elastic' superuser (dev shortcut;
+#     the 'kibana_system' user is the correct choice for real deployments)
+#   - Fleet Server + Agent added on top so the Cisco FTD integration can
+#     be installed and exercised end to end.
+#
+# STACK_VERSION comes from Taskfile.yml (exported as an env var).
+
+services:
+  es01:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${STACK_VERSION}
+    volumes:
+      - esdata01:/usr/share/elasticsearch/data
+    ports:
+      - ${ES_PORT}:9200
+    environment:
+      - node.name=es01
+      - cluster.name=${CLUSTER_NAME}
+      - discovery.type=single-node
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - bootstrap.memory_lock=true
+      - xpack.security.enabled=true
+      - xpack.license.self_generated.type=${LICENSE}
+      # Dev rig: host disk is >90% full which blocks shard allocation.
+      - cluster.routing.allocation.disk.threshold_enabled=false
+      - xpack.ml.use_auto_machine_memory_percent=true
+    mem_limit: ${MEM_LIMIT}
+    cap_add:
+      # ES 9.x attaches its entitlement agent to its own JVM at boot; that
+      # needs ptrace which is not in the default docker capability set.
+      - SYS_PTRACE
+    security_opt:
+      # Kernel 7.0 / Ubuntu AppArmor: the default container profile also
+      # denies self-signalling (sendQuitTo -> EPERM), which kills the JVM
+      # self-attach. Dev rig only.
+      - apparmor=unconfined
+      - seccomp=unconfined
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -s http://localhost:9200 | grep -q 'missing authentication credentials'",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+  kibana:
+    depends_on:
+      es01:
+        condition: service_healthy
+    image: docker.elastic.co/kibana/kibana:${STACK_VERSION}
+    volumes:
+      - kibanadata:/usr/share/kibana/data
+    ports:
+      - ${KIBANA_PORT}:5601
+    environment:
+      - SERVERNAME=kibana
+      - ELASTICSEARCH_HOSTS=http://es01:9200
+      # kibana_system's password is set by `task kibana:password` once ES is up
+      # (Kibana refuses to run as the 'elastic' superuser).
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_PASSWORD}
+      # Fleet requires encrypted saved objects (API keys for agent binaries).
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+    mem_limit: ${MEM_LIMIT}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -s -I http://localhost:5601 | grep -q 'HTTP/1.1 302 Found'",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+  # Fleet Server: an Elastic Agent running in 'fleet server' mode.
+  # Started by `task up:fleet-server` AFTER the bootstrap tasks have created
+  # the fleet-server policy and a service token (written to .fleet.env).
+  fleet-server:
+    depends_on:
+      es01:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION}
+    ports:
+      - ${FLEET_PORT}:8220
+    security_opt:
+      - apparmor=unconfined
+      - seccomp=unconfined
+    environment:
+      - FLEET_SERVER_ENABLE=1
+      - FLEET_SERVER_HOST=0.0.0.0
+      # Plain HTTP listener for this test rig (real deployments: TLS).
+      - FLEET_SERVER_INSECURE_HTTP=1
+      - FLEET_SERVER_ELASTICSEARCH_HOST=http://es01:9200
+      - FLEET_SERVER_SERVICE_TOKEN=${FLEET_SERVER_SERVICE_TOKEN}
+      # Agent also prepares Fleet inside Kibana on startup; needs credentials.
+      - KIBANA_FLEET_HOST=http://kibana:5601
+      - KIBANA_FLEET_USERNAME=elastic
+      - KIBANA_FLEET_PASSWORD=${ELASTIC_PASSWORD}
+      - FLEET_SERVER_POLICY_ID=${FLEET_SERVER_POLICY_ID}
+    mem_limit: ${MEM_LIMIT}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -s http://localhost:8220/api/status | grep -q 'HEALTHY'",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+
+  # Elastic Agent: enrolled into Fleet, runs the Cisco FTD integration's
+  # UDP syslog listener on 5514, published to the host.
+  agent:
+    depends_on:
+      fleet-server:
+        condition: service_healthy
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION}
+    ports:
+      - ${SYSLOG_PORT}:5514/udp
+    security_opt:
+      - apparmor=unconfined
+      - seccomp=unconfined
+    environment:
+      - FLEET_ENROLL=1
+      - FLEET_URL=http://fleet-server:8220
+      - FLEET_INSECURE=1
+      - FLEET_ENROLLMENT_TOKEN=${FLEET_ENROLLMENT_TOKEN}
+    mem_limit: ${MEM_LIMIT}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "elastic-agent status 2>/dev/null | grep -q 'Healthy'",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 60
+
+volumes:
+  esdata01:
+    driver: local
+  kibanadata:
+    driver: local

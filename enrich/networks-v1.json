@@ -1,0 +1,7 @@
+[
+  { "net": "10.0.0.0/18",    "name": "core",    "colour": "green",  "contact": "paul"   },
+  { "net": "10.0.64.0/18",   "name": "london",  "colour": "orange", "contact": "john"   },
+  { "net": "10.0.128.0/18",  "name": "dmz",     "colour": "red",    "contact": "ringo"  },
+  { "net": "10.0.192.0/18",  "name": "edge",    "colour": "orange", "contact": "george" },
+  { "net": "192.168.1.0/24", "name": "lab",     "colour": "orange", "contact": "george" }
+]

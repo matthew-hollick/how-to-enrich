@@ -1,0 +1,11 @@
+# Tool versions managed by mise.
+#   mise install   - installs everything below
+# Task orchestration (go-task), python for helper scripts, uv for
+# running log-simulators + installing httpie, jq for parsing API responses.
+
+[tools]
+python = "3.13"
+uv = "latest"
+task = "latest"
+docker-compose = "latest"
+jq = "latest"
