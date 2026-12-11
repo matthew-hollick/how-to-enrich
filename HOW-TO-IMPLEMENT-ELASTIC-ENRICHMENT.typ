@@ -649,3 +649,48 @@ is the same sequence every time:
 + *Version it from day one.* Name index and policy with a version suffix
   (`<thing>-vN`). To change lookup data: new index + new policy + repoint the
   pipeline — a pipeline update, not a reindex. Old docs keep their results.
+
+= Further reading
+
+#show link: it => text(fill: elastic-blue, it)
+
+== Elasticsearch features
+
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/ingest-enriching-data.html")[Enrich your data] — the official enrich walkthrough
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/ingest.html")[Ingest pipelines] — pipeline concepts and processor model
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/enrich-processor.html")[Enrich processor] — `policy_name`, `field`, `target_field`, `max_matches`, `ignore_failure`
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/set-processor.html")[Set processor] — used for the `"unknown"` fallback (with `if` conditions)
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/range.html")[Range field types] — `ip_range` and friends, the mapping that makes CIDR matching work
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/data-streams.html")[Data streams] — `logs-*` naming and the `@custom` pipeline convention
+
+== Elasticsearch APIs
+
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/put-enrich-policy-api.html")[Create/Update enrich policy] — `PUT /_enrich/policy/{name}`
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/execute-enrich-policy-api.html")[Execute enrich policy] — `POST /_enrich/policy/{name}/_execute`
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/put-pipeline-api.html")[Create/Update pipeline] — `PUT /_ingest/pipeline/{name}`
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/simulate-pipeline-api.html")[Simulate pipeline] — `POST /_ingest/pipeline/{name}/_simulate`, for testing before deploy
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-bulk.html")[Bulk API] — `POST /<index>/_bulk`, loading lookup docs
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/search-search.html")[Search API] — verifying enriched docs
+- #link("https://www.elastic.co/guide/en/elasticsearch/reference/current/security-api-put-user.html")[Set user password] — `POST /_security/user/{name}/_password` (`kibana_system` bootstrap)
+
+== Kibana + Fleet APIs
+
+All under #link("https://www.elastic.co/docs/api/doc/kibana")[the Kibana API reference] (Fleet group; `kbn:` scheme in Dev Tools):
+
+- `POST /api/fleet/setup` — initialise Fleet
+- `POST /api/fleet/fleet_server_hosts` — register the Fleet Server URL
+- `PUT /api/fleet/outputs/{id}` — point the default output at Elasticsearch
+- `POST /api/fleet/agent_policies` — create the `ftd-policy` / Fleet Server policies
+- `GET|POST /api/fleet/epm/packages/{pkg}[/{ver}]` — package metadata + install
+- `POST /api/fleet/package_policies` — attach the integration's UDP input to the agent policy
+- `POST /api/fleet/enrollment_api_keys` — enrollment tokens for agents
+
+- #link("https://www.elastic.co/guide/en/fleet/current/index.html")[Fleet & Elastic Agent docs] — concepts behind the API calls above
+- #link("https://www.elastic.co/guide/en/kibana/current/console-kibana.html")[Dev Tools console] — the UI the snippets in this guide run in
+
+== Integrations, tooling, and this rig
+
+- #link("https://www.elastic.co/docs/reference/integrations/cisco_ftd")[Cisco FTD integration docs] — inputs, fields (`cisco.ftd.*`), and dashboards for package 3.15.0
+- #link("https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-docker-basic")[Install Elasticsearch with Docker] — the official compose pattern this repo follows
+- #link("https://github.com/matthew-hollick/log-simulators")[matthew-hollick/log-simulators] — `logsim-ftd`, the test-data generator
+- #link("https://typst.app/docs/")[Typst docs] — source format of this guide (`task doc` → PDF)
