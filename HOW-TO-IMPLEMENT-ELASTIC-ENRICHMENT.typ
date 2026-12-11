@@ -215,6 +215,11 @@ PUT /_enrich/policy/networks-v1
 POST /_enrich/policy/networks-v1/_execute
 ```
 
+`enrich_fields` are the fields *copied off the matching lookup document* when
+the `match_field` hits — i.e. the payload enrichment delivers. The pipeline
+(§3.4) decides _where_ they land via its `target_field`: matching
+`source.ip` produces `source.network = {name, colour, contact}`.
+
 `_execute` materialises the hidden `.enrich-networks-vN-*` lookup index the
 processor actually reads — *you must re-execute after changing source data*.
 
@@ -262,7 +267,13 @@ PUT /_ingest/pipeline/logs-cisco_ftd.log@custom
 }
 ```
 
-Two enrich processors, one per ECS field. `ignore_failure: true` is what keeps
+Two enrich processors, one per ECS field. Each reads `field` (`source.ip` /
+`destination.ip`), finds matching docs via the policy, and writes the
+policy's `enrich_fields` as an object under `target_field` — so the result is
+`source.network.{name, colour, contact}` and `destination.network.{name,
+colour, contact}`.
+
+`ignore_failure: true` is what keeps
 docs flowing when an IP matches nothing or the enrich index is broken —
 *this is the "don't drop data" switch*. (`ignore_missing_field` does NOT
 exist on the enrich processor — `ignore_failure` covers it.)
