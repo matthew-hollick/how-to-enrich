@@ -424,8 +424,15 @@ tasks:
         {
           echo "# how-to-enrich"
           echo
-          echo "Cisco FTD syslog -> Elastic Agent (cisco_ftd integration) -> Elasticsearch"
-          echo "with CIDR-based IP enrichment (versioned enrich policies)."
+          echo "An instructional repo demonstrating **how to implement versioned"
+          echo "enrichment in Elasticsearch** — CIDR-based IP enrichment on Cisco FTD"
+          echo "syslog is the worked example."
+          echo
+          echo "Pipeline: Cisco FTD syslog -> Elastic Agent (cisco_ftd integration) ->"
+          echo "Elasticsearch -> @custom ingest pipeline -> versioned enrich policy."
+          echo
+          echo "See \`HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.typ\` (compile with \`task doc\`)"
+          echo "for the full guide, including a generic recipe at the end."
           echo
           echo "Quick start: \`task deps && task up && task bootstrap && task enrich:apply && task gen\`"
           echo

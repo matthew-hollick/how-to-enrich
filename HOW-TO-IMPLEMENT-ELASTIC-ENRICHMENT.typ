@@ -59,16 +59,18 @@
   ]
   #v(4pt)
   #text(size: 9pt, fill: gray)[
-    Cisco FTD syslog → Elastic Agent (cisco_ftd integration) → Elasticsearch →
-    versioned CIDR enrichment
+    An instructional guide to implementing versioned enrichment in
+    Elasticsearch — Cisco FTD syslog enrichment is the worked example
   ]
 ]
 
 #v(6pt)
 
-This guide documents a working implementation: *Cisco FTD syslog → Elastic
-Agent (cisco_ftd integration) → Elasticsearch → CIDR-based enrichment* via a
-versioned enrich policy. Every step maps to a Task target or a file in this
+This is a *how-to guide*, not a product document. It teaches the general
+technique — adding a versioned enrich policy to an Elastic data stream —
+using one complete, working example you can run end to end: *Cisco FTD
+syslog → Elastic Agent (cisco_ftd integration) → Elasticsearch → CIDR-based
+IP enrichment*. §11 distils the recipe into generic, tool-agnostic steps. Every step maps to a Task target or a file in this
 repo, so you can follow along against a rig that is known to work end to end.
 
 Enriched output fields: `source.ip` → `source.network.{name,colour,contact}`

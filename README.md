@@ -1,7 +1,14 @@
 # how-to-enrich
 
-Cisco FTD syslog -> Elastic Agent (cisco_ftd integration) -> Elasticsearch
-with CIDR-based IP enrichment (versioned enrich policies).
+An instructional repo demonstrating **how to implement versioned
+enrichment in Elasticsearch** — CIDR-based IP enrichment on Cisco FTD
+syslog is the worked example.
+
+Pipeline: Cisco FTD syslog -> Elastic Agent (cisco_ftd integration) ->
+Elasticsearch -> @custom ingest pipeline -> versioned enrich policy.
+
+See `HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.typ` (compile with `task doc`)
+for the full guide, including a generic recipe at the end.
 
 Quick start: `task deps && task up && task bootstrap && task enrich:apply && task gen`
 
@@ -12,6 +19,7 @@ Quick start: `task deps && task up && task bootstrap && task enrich:apply && tas
 | `bootstrap` | Full Fleet bootstrap: fleet setup, fleet-server policy + service token, start fleet-server, create ftd policy, install cisco_ftd package, attach package policy, mint enrollment token, start agent.  |
 | `clean` | Stop containers AND delete all data volumes + .fleet.env |
 | `deps` | Install CLI dependencies (httpie) via uv and init .fleet.env |
+| `doc` | Compile HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.typ to a PDF (HOW-TO-IMPLEMENT-ELASTIC-ENRICHMENT.pdf, A4 narrow margins). Requires typst (mise global). Run after editing the .typ file.  |
 | `down` | Stop all containers (volumes/data preserved) |
 | `gen` | Stream Cisco FTD security-event syslog (430001-430005) to the agent's UDP input. Runs logsim-ftd from the matthew-hollick/log-simulators repo via uvx - no local install. Vars: RATE (events/sec, default 10), DURATION (e.g. 60s, 5m; default 60s), SEED for reproducible output.  |
 | `ps` | Show container status |
@@ -36,6 +44,6 @@ Quick start: `task deps && task up && task bootstrap && task enrich:apply && tas
 | `fleet:settings` | POST /api/fleet/fleet_server_hosts - register http://fleet-server:8220 as the default Fleet Server host for agent policies.  |
 | `fleet:setup` | POST /api/fleet/setup - initialise Fleet inside Kibana |
 | `kibana:password` | POST /_security/user/kibana_system/_password - set the kibana_system password to KIBANA_PASSWORD from .env so Kibana can connect. Must run after ES is up and before the kibana container can start.  |
-| `pipeline:put` | PUT /_ingest/pipeline/logs-cisco_ftd.log@custom - the '@custom' hook is invoked automatically at the end of the integration's pipeline. Adds an enrich processor on source.ip and destination.ip using policy networks-v{VERSION} -> source.network / destination.network. max_matches 1 and on_failure handlers keep documents flowing even when an IP matches nothing or enrichment breaks.  |
+| `pipeline:put` | PUT /_ingest/pipeline/logs-cisco_ftd.log@custom - the '@custom' hook is invoked automatically at the end of the integration's pipeline. Adds an enrich processor on source.ip and destination.ip using policy networks-v{VERSION} -> source.network / destination.network. max_matches 1 and on_failure handlers keep documents flowing even when an IP matches nothing or enrichment breaks. Two 'set' fallbacks then write network.name "unknown" when the IP matched no CIDR.  |
 | `up:agent` | Start the Elastic Agent (needs FLEET_ENROLLMENT_TOKEN from fleet:enrollment-token) |
 | `up:fleet-server` | Start Fleet Server (needs FLEET_SERVER_POLICY_ID + FLEET_SERVER_SERVICE_TOKEN from bootstrap tasks) |
