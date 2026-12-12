@@ -75,8 +75,8 @@ repo, so you can follow along against a rig that is known to work end to end.
 
 Enriched output fields: `source.ip` → `source.network.{name,colour,contact}`
 and `destination.ip` → `destination.network.{name,colour,contact}`.
-IPs matching no configured CIDR get `*.network.name: "unknown"` via fallback
-`set` processors.
+IPs matching no configured CIDR get `*.network.{name,colour,contact}:
+"unknown"` via fallback `set` processors.
 
 Result: a doc whose `source.ip` is `10.0.226.161` comes out carrying
 `source.network = {name: "edge", colour: "orange", contact: "george"}`, while
@@ -112,6 +112,14 @@ Result: a doc whose `source.ip` is `10.0.226.161` comes out carrying
 - *Elastic Agent + cisco_ftd integration* does the hard parsing: syslog ingest,
   ECS mapping (`source.ip`, `destination.ip` as real `ip` type), dashboards.
   Don't parse FTD yourself.
+- *ECS compliance is the whole point.* The Elastic Common Schema is what makes
+  docs interchangeable across the platform — SIEM detection rules, ML jobs,
+  and canned dashboards are written against ECS field names, so they fire on
+  `source.ip`/`destination.ip` out of the box. Enrichment follows the same
+  convention: custom fields live under the closest ECS entity
+  (`source.network.*`, `destination.network.*`) rather than in ad-hoc
+  top-level fields, so they collide with nothing and read naturally in rules
+  and searches.
 - *The `@custom` ingest pipeline hook* (`logs-cisco_ftd.log@custom`) runs
   automatically at the end of the integration's pipeline. You add processors
   without touching managed pipeline code — the integration can be upgraded
@@ -146,9 +154,8 @@ Design notes:
   (up to `max_matches`). If you need overlap semantics, model it: make ranges
   non-overlapping, or accept multi-match and read the array.
 - IPs that match nothing (e.g. public internet addresses) get a default:
-  conditional `set` processors write `*.network.name: "unknown"` when the
-  enrich produced no result (see §3.4). Only `name` is defaulted; `colour` and
-  `contact` stay absent. A catch-all `0.0.0.0/0` enrich doc is *not* the way
+  conditional `set` processors write `*.network.{name,colour,contact}:
+  "unknown"` when the enrich produced no result (see §3.4). A catch-all `0.0.0.0/0` enrich doc is *not* the way
   to do this — range enrich returns _all_ matches, so a catch-all would add a
   second match to every internal IP.
 
@@ -258,9 +265,37 @@ PUT /_ingest/pipeline/logs-cisco_ftd.log@custom
     },
     {
       "set": {
+        "field": "source.network.colour",
+        "value": "unknown",
+        "if": "ctx.source?.network?.colour == null"
+      }
+    },
+    {
+      "set": {
+        "field": "source.network.contact",
+        "value": "unknown",
+        "if": "ctx.source?.network?.contact == null"
+      }
+    },
+    {
+      "set": {
         "field": "destination.network.name",
         "value": "unknown",
         "if": "ctx.destination?.network?.name == null"
+      }
+    },
+    {
+      "set": {
+        "field": "destination.network.colour",
+        "value": "unknown",
+        "if": "ctx.destination?.network?.colour == null"
+      }
+    },
+    {
+      "set": {
+        "field": "destination.network.contact",
+        "value": "unknown",
+        "if": "ctx.destination?.network?.contact == null"
       }
     }
   ]
@@ -278,10 +313,12 @@ docs flowing when an IP matches nothing or the enrich index is broken —
 *this is the "don't drop data" switch*. (`ignore_missing_field` does NOT
 exist on the enrich processor — `ignore_failure` covers it.)
 
-The two `set` processors then apply the unmatched-IP default: if the enrich
-produced no `network.name` (public IPs, unconfigured ranges), the doc gets
-`name: "unknown"`. The `if` guard uses safe-navigation so it fires exactly
-when enrichment failed or matched nothing — never overwriting a real match.
+The six `set` processors then apply the unmatched-IP default: if the enrich
+produced no result (public IPs, unconfigured ranges), the doc gets
+`name`/`colour`/`contact: "unknown"`. The `if` guards use safe-navigation so
+they fire exactly when a field is missing — never overwriting a real match.
+(If a partial match should be legal, keep the per-field conditions; if you
+want all-or-nothing, condition on `name == null` only.)
 
 Task: `task pipeline:put VERSION=1`
 
@@ -507,7 +544,7 @@ uvx --from git+https://github.com/matthew-hollick/log-simulators \
 Task: `task gen` (overridable: `task gen RATE=50 DURATION=5m SEED=7`).
 The simulator's inside IPs live in `10.0.0.0/16` + `192.168.1.0/24` — exactly
 what the sample enrich map covers; outside IPs are random publics which now
-get `network.name: "unknown"` rather than a null field.
+get `network.{name,colour,contact}: "unknown"` rather than null fields.
 
 = Verifying
 
@@ -586,16 +623,47 @@ error from dropping the doc itself.
 
 == Cleanup and rollback
 
-- *Rollback* is a single `PUT /_ingest/pipeline/logs-cisco_ftd.log@custom`
-  with `policy_name: networks-v1` — instant, because v1 was never torn down.
-- *Cleanup* is safe only *after* the cutover is verified. Enriched fields on
-  old docs are already materialised on the documents themselves, so the old
-  lookup is no longer needed:
+*Rollback* is a single `PUT /_ingest/pipeline/logs-cisco_ftd.log@custom` with
+`policy_name: networks-v1` — instant, because v1 was never torn down. This is
+the primary reason to keep the previous version alive through the cutover
+window: rolling back requires nothing but a pipeline pointer change.
+
+*Cleanup* is safe only *after* the cutover is verified. Delete in policy →
+index order:
 
 ```
 DELETE /_enrich/policy/networks-v1
 DELETE /enrich-networks-1
 ```
+
+Two subtleties worth knowing:
+
+- Enriched fields on *existing docs* are materialised on the documents
+  themselves at ingest — deleting the old policy/index can't un-enrich them.
+- The processor reads the hidden `.enrich-*` index, not your source index —
+  technically the *source* index can be deleted once `_execute` has run and
+  enrichment keeps working. Don't do it in practice: you'd need the data
+  again for any re-`_execute`, audit, or rebuild. Treat source indices as
+  the durable record; `.enrich-*` is a derived cache.
+
+== Monitoring enrich policies
+
+```
+GET /_enrich/_stats
+# -> .executing_policies:   policy executions in flight right now
+# -> .coordinator_stats[]:  per-node search activity the enrich
+#                           processors are generating
+#                           (remote_requests_total, executed_searches_total,
+#                            queue_size — watch queue growth under load)
+
+GET /_cat/indices/.enrich-*?v&h=index,docs.count,store.size
+# -> materialised lookup indices + doc counts; a stale count after a
+#    re-execute means the execute didn't complete
+```
+
+Pipeline-level visibility lives in `GET /_nodes/stats/ingest` — per-pipeline
+`count`/`failed`/`time_in_millis` counters, which is where you'd spot enrich
+failures that `ignore_failure` is silently swallowing.
 
 Figure 2 (§3.5) shows this same cutover as a diagram.
 
@@ -629,9 +697,6 @@ Figure 2 (§3.5) shows this same cutover as a diagram.
       [httpie "cannot mix request body and data"],
       [Non-TTY stdin under Task],
       [`--ignore-stdin` on every `http` call],
-      [400 on `@custom` pipeline PUT],
-      [enrich has no `ignore_missing_field` param],
-      [use `ignore_failure` only],
     )
   },
   caption: [Failure modes encountered and the fixes baked into this repo.],
@@ -680,8 +745,13 @@ is the same sequence every time:
     edge(<a>, <b>, "->"), edge(<b>, <c>, "->"), edge(<c>, <d>, "->"),
     edge(<d>, <e>, "->"), edge(<e>, <f>, "->"), edge(<f>, <g>, "->"),
     edge(<g>, <h>, "->"), edge(<h>, <i>, "->"),
+    // lifecycle loop: next source-data update repeats as vN+1
+    edge(<i>, <b>, "->", bend: -110deg, stroke: (dash: "dashed"),
+         label: "source data update →\nrepeat as vN+1", label-side: left),
+    // rollback: on failure repoint the pipeline to the previous version
+    edge(<i>, <g>, "->", bend: -50deg, stroke: (dash: "dashed")),
   ),
-  caption: [The generic enrichment workflow.],
+  caption: [The generic enrichment workflow. Dashed arcs: the long outer loop is a source-data update (repeat as vN+1); the short inner arc is rollback on failure — repoint the pipeline to vN.],
 )
 
 == Checklist

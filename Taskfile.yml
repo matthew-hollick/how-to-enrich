@@ -339,15 +339,15 @@ tasks:
       networks-v{VERSION} -> source.network / destination.network.
       max_matches 1 and on_failure handlers keep documents flowing even when
       an IP matches nothing or enrichment breaks. Two 'set' fallbacks then
-      write network.name "unknown" when the IP matched no CIDR.
+      write network.name/colour/contact "unknown" when the IP matched no CIDR.
     vars:
       VERSION: "1"
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/_ingest/pipeline/logs-cisco_ftd.log@custom" \
-        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name=unknown" \
-        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}}]'
+        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name/colour/contact=unknown" \
+        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"source.network.colour","value":"unknown","if":"ctx.source?.network?.colour == null"}},{"set":{"field":"source.network.contact","value":"unknown","if":"ctx.source?.network?.contact == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}},{"set":{"field":"destination.network.colour","value":"unknown","if":"ctx.destination?.network?.colour == null"}},{"set":{"field":"destination.network.contact","value":"unknown","if":"ctx.destination?.network?.contact == null"}}]'
 
   enrich:apply:
     desc: |
