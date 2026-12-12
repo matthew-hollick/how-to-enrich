@@ -531,6 +531,74 @@ GET /logs-cisco_ftd.log-default/_search
 #   destination.network={name:"unknown"}
 ```
 
+= Updating enrichment data — the zero-miss cutover
+
+Lookup data changes: networks get renumbered, contacts change, ranges split.
+This section is the operational procedure for shipping a new version *without
+missing enrichment on any inbound document*.
+
+== Why updates need a new version
+
+- An enrich policy is only a _pointer_ to a source index. `_execute` bakes a
+  snapshot into the hidden `.enrich-*` index — editing source docs alone
+  changes nothing until a re-execute.
+- Re-executing the *same* policy in place swaps the snapshot under a live
+  pipeline — acceptable for append-only data, but deleting/renaming entries
+  mid-reindex can produce transient misses and inconsistent results.
+- The versioned approach (new index + new policy + repoint) never mutates
+  anything a running pipeline depends on.
+
+== The ordering rule
+
+*Build the new version completely, then repoint.* The pipeline `PUT` is
+atomic: every document ingested during the cutover is processed under either
+v1 or v2 — both exist and are fully materialised the whole time. There is no
+window in which enrichment is absent, and `ignore_failure` keeps any stray
+error from dropping the doc itself.
+
++ *Edit the new lookup file* — `enrich/networks-v2.json` in this repo splits
+  `10.0.128.0/18` into `dmz` (`/19`) and a new `dmz-2` with contact `yoko`.
++ *Apply the new version* — `task enrich:apply VERSION=2` runs the full
+  sequence (index → docs → policy → `_execute` → repoint `@custom` to
+  `networks-v2`). In Dev Tools, repeat the §3 calls with `2` substituted for
+  `1`.
++ *Verify* — `task gen` then `task verify`; docs indexed after the repoint
+  carry v2 results (`10.0.170.x` now resolves to `dmz-2`/`yoko`), older docs
+  keep whatever v1 produced at their ingest time.
+
+#figure(
+  table(
+    columns: (1fr, 1fr),
+    inset: 5pt,
+    align: left,
+    fill: (x, y) => if y == 0 { elastic-blue.transparentize(80%) },
+    stroke: 0.4pt + gray,
+    [*Do*], [*Don't*],
+    [Create v2 index, load docs, define + execute `networks-v2`, *then* repoint the pipeline],
+    [Delete `networks-v1` or `enrich-networks-1` while the pipeline still references them],
+    [Keep both policies alive through the cutover window],
+    [Re-execute a live policy to change existing entries],
+    [Rollback by `PUT`-ing the pipeline back to `networks-v1` — it still exists],
+    [Rely on catch-all ranges (`0.0.0.0/0`) for defaults — use `set` processors],
+  ),
+  caption: [Cutover rules of thumb.],
+)
+
+== Cleanup and rollback
+
+- *Rollback* is a single `PUT /_ingest/pipeline/logs-cisco_ftd.log@custom`
+  with `policy_name: networks-v1` — instant, because v1 was never torn down.
+- *Cleanup* is safe only *after* the cutover is verified. Enriched fields on
+  old docs are already materialised on the documents themselves, so the old
+  lookup is no longer needed:
+
+```
+DELETE /_enrich/policy/networks-v1
+DELETE /enrich-networks-1
+```
+
+Figure 2 (§3.5) shows this same cutover as a diagram.
+
 = Gotchas hit while building this (kernel 7.0 / Ubuntu host)
 
 #figure(
