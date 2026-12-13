@@ -312,12 +312,14 @@ tasks:
     desc: |
       PUT /_enrich/policy/networks-v{VERSION} - define a 'range' enrich policy
       matching source/dest IPs against the 'subnet' ip_range field, enriching
-      with name/colour/contact.
+      with name/colour/contact/subnet. Policy body lives in
+      enrich/policy-body.json (@VERSION@ placeholder is substituted).
     cmds:
       - |
+        BODY=$(sed 's/@VERSION@/{{.VERSION}}/g' enrich/policy-body.json)
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/_enrich/policy/networks-v{{.VERSION}}" \
-        range:='{"indices":"enrich-networks-{{.VERSION}}","match_field":"subnet","enrich_fields":["name","colour","contact","subnet"]}'
+        Content-Type:application/json --raw "$BODY"
 
   enrich:policy-execute:
     desc: |

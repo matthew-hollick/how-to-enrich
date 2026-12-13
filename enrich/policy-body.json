@@ -1,0 +1,7 @@
+{
+  "range": {
+    "indices": "enrich-networks-@VERSION@",
+    "match_field": "subnet",
+    "enrich_fields": ["name", "colour", "contact", "subnet"]
+  }
+}
