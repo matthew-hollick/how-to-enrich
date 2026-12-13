@@ -336,15 +336,17 @@ tasks:
       invoked automatically at the end of the integration's pipeline. Adds an
       enrich processor on source.ip and destination.ip using policy
       networks-v{VERSION} -> source.network / destination.network.
-      max_matches 1 and on_failure handlers keep documents flowing even when
-      an IP matches nothing or enrichment breaks. Two 'set' fallbacks then
-      write network.name/colour/contact/subnet "unknown" when the IP matched no CIDR.
+      max_matches 1 and ignore_failure keep documents flowing even when
+      an IP matches nothing or enrichment breaks. 'set' fallbacks then
+      write network.name/colour/contact/subnet "unknown" when the IP matched
+      no CIDR. Pipeline body lives in enrich/pipeline-body.json
+      (@VERSION@ placeholder is substituted).
     cmds:
       - |
+        BODY=$(sed 's/@VERSION@/{{.VERSION}}/g' enrich/pipeline-body.json)
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/_ingest/pipeline/logs-cisco_ftd.log@custom" \
-        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name/colour/contact/subnet=unknown" \
-        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"source.network.colour","value":"unknown","if":"ctx.source?.network?.colour == null"}},{"set":{"field":"source.network.contact","value":"unknown","if":"ctx.source?.network?.contact == null"}},{"set":{"field":"source.network.subnet","value":"unknown","if":"ctx.source?.network?.subnet == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}},{"set":{"field":"destination.network.colour","value":"unknown","if":"ctx.destination?.network?.colour == null"}},{"set":{"field":"destination.network.contact","value":"unknown","if":"ctx.destination?.network?.contact == null"}},{"set":{"field":"destination.network.subnet","value":"unknown","if":"ctx.destination?.network?.subnet == null"}}]'
+        Content-Type:application/json --raw "$BODY"
 
   enrich:apply:
     desc: |
