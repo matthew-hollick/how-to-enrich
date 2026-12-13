@@ -73,14 +73,27 @@ syslog → Elastic Agent (cisco_ftd integration) → Elasticsearch → CIDR-base
 IP enrichment*. §11 distils the recipe into generic, tool-agnostic steps. Every step maps to a Task target or a file in this
 repo, so you can follow along against a rig that is known to work end to end.
 
-Enriched output fields: `source.ip` → `source.network.{name,colour,contact}`
-and `destination.ip` → `destination.network.{name,colour,contact}`.
-IPs matching no configured CIDR get `*.network.{name,colour,contact}:
-"unknown"` via fallback `set` processors.
+#note[
+  *Enriched output fields*
 
-Result: a doc whose `source.ip` is `10.0.226.161` comes out carrying
-`source.network = {name: "edge", colour: "orange", contact: "george"}`, while
-`189.39.218.185` → `destination.network = {name: "unknown"}`.
+  `source.ip` → `source.network.{name, colour, contact, subnet}`
+
+  `destination.ip` → `destination.network.{name, colour, contact, subnet}`
+
+  IPs matching no configured CIDR get
+  `*.network.{name, colour, contact, subnet}: "unknown"` via fallback `set`
+  processors.
+]
+
+#note[
+  *Example result*
+
+  A doc whose `source.ip` is `10.0.226.161` comes out carrying
+  `source.network = {name: "edge", colour: "orange", contact: "george",
+  subnet: "10.0.192.0/18"}`, while `189.39.218.185` →
+  `destination.network = {name: "unknown", colour: "unknown",
+  contact: "unknown", subnet: "unknown"}`.
+]
 
 #figure(
   diagram(
@@ -138,11 +151,11 @@ One JSON array per policy version — `enrich/networks-v1.json` in this repo:
 
 ```json
 [
-  { "net": "10.0.0.0/18",   "name": "core",   "colour": "green",  "contact": "paul"   },
-  { "net": "10.0.64.0/18",  "name": "london", "colour": "orange", "contact": "john"   },
-  { "net": "10.0.128.0/18", "name": "dmz",    "colour": "red",    "contact": "ringo"  },
-  { "net": "10.0.192.0/18", "name": "edge",   "colour": "orange", "contact": "george" },
-  { "net": "192.168.1.0/24","name": "lab",    "colour": "orange", "contact": "george" }
+  { "subnet": "10.0.0.0/18",   "name": "core",   "colour": "green",  "contact": "paul"   },
+  { "subnet": "10.0.64.0/18",  "name": "london", "colour": "orange", "contact": "john"   },
+  { "subnet": "10.0.128.0/18", "name": "dmz",    "colour": "red",    "contact": "ringo"  },
+  { "subnet": "10.0.192.0/18", "name": "edge",   "colour": "orange", "contact": "george" },
+  { "subnet": "192.168.1.0/24","name": "lab",    "colour": "orange", "contact": "george" }
 ]
 ```
 
@@ -154,7 +167,7 @@ Design notes:
   (up to `max_matches`). If you need overlap semantics, model it: make ranges
   non-overlapping, or accept multi-match and read the array.
 - IPs that match nothing (e.g. public internet addresses) get a default:
-  conditional `set` processors write `*.network.{name,colour,contact}:
+  conditional `set` processors write `*.network.{name,colour,contact,subnet}:
   "unknown"` when the enrich produced no result (see §3.4). A catch-all `0.0.0.0/0` enrich doc is *not* the way
   to do this — range enrich returns _all_ matches, so a catch-all would add a
   second match to every internal IP.
@@ -168,14 +181,14 @@ targets for automation; the `desc` field states the endpoint verbatim.
 
 == Create the enrich source index
 
-The key decision is the `net` field being `ip_range`:
+The key decision is the `subnet` field being `ip_range`:
 
-```
+```json
 PUT /enrich-networks-1
 {
   "mappings": {
     "properties": {
-      "net":     { "type": "ip_range" },
+      "subnet":     { "type": "ip_range" },
       "name":    { "type": "keyword"  },
       "colour":  { "type": "keyword"  },
       "contact": { "type": "keyword"  }
@@ -191,31 +204,31 @@ Task equivalent: `task enrich:index-create VERSION=1`
 The task converts `enrich/networks-v1.json` to NDJSON bulk format with
 `jq -c '.[] | {index:{}}, .'`. In Dev Tools the equivalent is:
 
-```
+```json
 POST /enrich-networks-1/_bulk?refresh=true
 { "index": {} }
-{ "net": "10.0.0.0/18",    "name": "core",   "colour": "green",  "contact": "paul"   }
+{ "subnet": "10.0.0.0/18",    "name": "core",   "colour": "green",  "contact": "paul"   }
 { "index": {} }
-{ "net": "10.0.64.0/18",   "name": "london", "colour": "orange", "contact": "john"   }
+{ "subnet": "10.0.64.0/18",   "name": "london", "colour": "orange", "contact": "john"   }
 { "index": {} }
-{ "net": "10.0.128.0/18",  "name": "dmz",    "colour": "red",    "contact": "ringo"  }
+{ "subnet": "10.0.128.0/18",  "name": "dmz",    "colour": "red",    "contact": "ringo"  }
 { "index": {} }
-{ "net": "10.0.192.0/18",  "name": "edge",   "colour": "orange", "contact": "george" }
+{ "subnet": "10.0.192.0/18",  "name": "edge",   "colour": "orange", "contact": "george" }
 { "index": {} }
-{ "net": "192.168.1.0/24", "name": "lab",    "colour": "orange", "contact": "george" }
+{ "subnet": "192.168.1.0/24", "name": "lab",    "colour": "orange", "contact": "george" }
 ```
 
 Task equivalent: `task enrich:index-fill VERSION=1`
 
 == Define + execute the enrich policy
 
-```
+```json
 PUT /_enrich/policy/networks-v1
 {
   "range": {
     "indices": "enrich-networks-1",
-    "match_field": "net",
-    "enrich_fields": ["name", "colour", "contact"]
+    "match_field": "subnet",
+    "enrich_fields": ["name", "colour", "contact", "subnet"]
   }
 }
 
@@ -225,7 +238,7 @@ POST /_enrich/policy/networks-v1/_execute
 `enrich_fields` are the fields *copied off the matching lookup document* when
 the `match_field` hits — i.e. the payload enrichment delivers. The pipeline
 (§3.4) decides _where_ they land via its `target_field`: matching
-`source.ip` produces `source.network = {name, colour, contact}`.
+`source.ip` produces `source.network = {name, colour, contact, subnet}`.
 
 `_execute` materialises the hidden `.enrich-networks-vN-*` lookup index the
 processor actually reads — *you must re-execute after changing source data*.
@@ -234,70 +247,32 @@ Tasks: `task enrich:policy-put VERSION=1`, `task enrich:policy-execute VERSION=1
 
 == Wire it into the data stream via `@custom`
 
-```
+```json
 PUT /_ingest/pipeline/logs-cisco_ftd.log@custom
 {
   "processors": [
-    {
-      "enrich": {
-        "policy_name": "networks-v1",
-        "field": "source.ip",
-        "target_field": "source.network",
-        "max_matches": 1,
-        "ignore_failure": true
-      }
-    },
-    {
-      "enrich": {
-        "policy_name": "networks-v1",
-        "field": "destination.ip",
-        "target_field": "destination.network",
-        "max_matches": 1,
-        "ignore_failure": true
-      }
-    },
-    {
-      "set": {
-        "field": "source.network.name",
-        "value": "unknown",
-        "if": "ctx.source?.network?.name == null"
-      }
-    },
-    {
-      "set": {
-        "field": "source.network.colour",
-        "value": "unknown",
-        "if": "ctx.source?.network?.colour == null"
-      }
-    },
-    {
-      "set": {
-        "field": "source.network.contact",
-        "value": "unknown",
-        "if": "ctx.source?.network?.contact == null"
-      }
-    },
-    {
-      "set": {
-        "field": "destination.network.name",
-        "value": "unknown",
-        "if": "ctx.destination?.network?.name == null"
-      }
-    },
-    {
-      "set": {
-        "field": "destination.network.colour",
-        "value": "unknown",
-        "if": "ctx.destination?.network?.colour == null"
-      }
-    },
-    {
-      "set": {
-        "field": "destination.network.contact",
-        "value": "unknown",
-        "if": "ctx.destination?.network?.contact == null"
-      }
-    }
+    { "enrich": { "policy_name": "networks-v1", "field": "source.ip",
+        "target_field": "source.network", "max_matches": 1,
+        "ignore_failure": true } },
+    { "enrich": { "policy_name": "networks-v1", "field": "destination.ip",
+        "target_field": "destination.network", "max_matches": 1,
+        "ignore_failure": true } },
+    { "set": { "field": "source.network.name",    "value": "unknown",
+        "if": "ctx.source?.network?.name == null" } },
+    { "set": { "field": "source.network.colour",  "value": "unknown",
+        "if": "ctx.source?.network?.colour == null" } },
+    { "set": { "field": "source.network.contact", "value": "unknown",
+        "if": "ctx.source?.network?.contact == null" } },
+    { "set": { "field": "source.network.subnet",  "value": "unknown",
+        "if": "ctx.source?.network?.subnet == null" } },
+    { "set": { "field": "destination.network.name",    "value": "unknown",
+        "if": "ctx.destination?.network?.name == null" } },
+    { "set": { "field": "destination.network.colour",  "value": "unknown",
+        "if": "ctx.destination?.network?.colour == null" } },
+    { "set": { "field": "destination.network.contact", "value": "unknown",
+        "if": "ctx.destination?.network?.contact == null" } },
+    { "set": { "field": "destination.network.subnet",  "value": "unknown",
+        "if": "ctx.destination?.network?.subnet == null" } }
   ]
 }
 ```
@@ -305,15 +280,15 @@ PUT /_ingest/pipeline/logs-cisco_ftd.log@custom
 Two enrich processors, one per ECS field. Each reads `field` (`source.ip` /
 `destination.ip`), finds matching docs via the policy, and writes the
 policy's `enrich_fields` as an object under `target_field` — so the result is
-`source.network.{name, colour, contact}` and `destination.network.{name,
-colour, contact}`.
+`source.network.{name, colour, contact, subnet}` and
+`destination.network.{name, colour, contact, subnet}`.
 
 `ignore_failure: true` is what keeps
 docs flowing when an IP matches nothing or the enrich index is broken —
 *this is the "don't drop data" switch*. (`ignore_missing_field` does NOT
 exist on the enrich processor — `ignore_failure` covers it.)
 
-The six `set` processors then apply the unmatched-IP default: if the enrich
+The `set` processors then apply the unmatched-IP default: if the enrich
 produced no result (public IPs, unconfigured ranges), the doc gets
 `name`/`colour`/`contact: "unknown"`. The `if` guards use safe-navigation so
 they fire exactly when a field is missing — never overwriting a real match.
@@ -321,6 +296,62 @@ they fire exactly when a field is missing — never overwriting a real match.
 want all-or-nothing, condition on `name == null` only.)
 
 Task: `task pipeline:put VERSION=1`
+
+== Before → after: what the pipeline actually does
+
+A real document from the rig — trimmed to the fields that matter:
+
+*Before* (what the cisco_ftd integration produces, ECS-mapped):
+
+```json
+{
+  "source.ip": "10.0.119.11",
+  "source.port": 1512,
+  "destination.ip": "189.39.218.185",
+  "destination.port": 53,
+  "event.action": "connection-started",
+  "cisco.ftd": {
+    "source_interface": "Inside-Lab",
+    "destination_interface": "Outside-ISP",
+    "security_event": {
+      "src_ip": "10.0.119.11",
+      "dst_ip": "189.39.218.185",
+      "protocol": "udp",
+      "access_control_rule_action": "Allow",
+      "access_control_rule_name": "Block-Countries"
+    }
+  }
+}
+```
+
+*After* the `@custom` pipeline (additions highlighted — the only change is
+the two `network` objects):
+
+```json
+{
+  "source.ip": "10.0.119.11",
+  "source.port": 1512,
+  "destination.ip": "189.39.218.185",
+  "destination.port": 53,
+  "event.action": "connection-started",
+  "source.network": {
+    "name": "london",
+    "colour": "orange",
+    "contact": "john",
+    "subnet": "10.0.64.0/18"
+  },
+  "destination.network": {
+    "name": "unknown",
+    "colour": "unknown",
+    "contact": "unknown",
+    "subnet": "unknown"
+  },
+  "cisco.ftd": { "...": "unchanged" }
+}
+```
+
+`10.0.119.11` fell inside `10.0.64.0/18` → copied the lookup doc's fields.
+`189.39.218.185` matched nothing → the `set` fallbacks filled in `"unknown"`.
 
 == One-shot apply + versioning
 
@@ -449,7 +480,7 @@ policy containing the UDP input attached to an agent policy.
 
 == Via Dev Tools (kbn: scheme)
 
-```
+```json
 # 1. package metadata + install version
 GET kbn:/api/fleet/epm/packages/cisco_ftd
 #   -> .item.version  (e.g. "3.15.0")
@@ -491,7 +522,7 @@ Task equivalents: `task fleet:package-info`, `task fleet:package-install`,
 
 Discover the package's input vars (Dev Tools, `kbn:` scheme):
 
-```
+```json
 GET kbn:/api/fleet/epm/packages/cisco_ftd
 # -> version under .item.version; input vars under
 #    .item.policy_templates[].inputs[].vars and
@@ -502,7 +533,7 @@ The UDP input vars of `cisco_ftd` 3.15.0 are `udp_host`/`udp_port`, *not*
 `syslog_host`/`syslog_port` — check `task fleet:package-info` output when the
 package version changes. The package policy is then created with:
 
-```
+```json
 POST kbn:/api/fleet/package_policies
 {
   "name": "cisco-ftd-syslog",
@@ -544,14 +575,14 @@ uvx --from git+https://github.com/matthew-hollick/log-simulators \
 Task: `task gen` (overridable: `task gen RATE=50 DURATION=5m SEED=7`).
 The simulator's inside IPs live in `10.0.0.0/16` + `192.168.1.0/24` — exactly
 what the sample enrich map covers; outside IPs are random publics which now
-get `network.{name,colour,contact}: "unknown"` rather than null fields.
+get `network.{name,colour,contact,subnet}: "unknown"` rather than null fields.
 
 = Verifying
 
 `task verify` runs the count and a sample search; the equivalent Dev Tools
 calls are:
 
-```
+```json
 GET /logs-cisco_ftd.log-default/_count
 # -> 598 for the sample run
 
@@ -631,7 +662,7 @@ window: rolling back requires nothing but a pipeline pointer change.
 *Cleanup* is safe only *after* the cutover is verified. Delete in policy →
 index order:
 
-```
+```json
 DELETE /_enrich/policy/networks-v1
 DELETE /enrich-networks-1
 ```
@@ -648,7 +679,7 @@ Two subtleties worth knowing:
 
 == Monitoring enrich policies
 
-```
+```json
 GET /_enrich/_stats
 # -> .executing_policies:   policy executions in flight right now
 # -> .coordinator_stats[]:  per-node search activity the enrich
@@ -760,8 +791,8 @@ is the same sequence every time:
   indexed — `keyword` for IDs/names, `ip` for addresses, `geo_point` for
   locations. In this project: `source.ip` / `destination.ip`.
 + *Model the lookup data.* One document per match key in a JSON file. Fields
-  beyond the key are what get copied onto matching docs (here: `name`,
-  `colour`, `contact`).
+  beyond the key are what get copied onto matching docs (here: `name`, `colour`, `contact`,
+  `subnet`).
 + *Choose the policy type.*
   - `match` — exact value equality on a `keyword`/`long`/... field
   - `range` — containment semantics; needs `ip_range`, `integer_range`,

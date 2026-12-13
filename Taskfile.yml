@@ -284,7 +284,7 @@ tasks:
   enrich:index-create:
     desc: |
       PUT /enrich-networks-{VERSION} - create the enrich source index for
-      policy version VERSION (default 1). Mapping: 'net' as ip_range plus
+      policy version VERSION (default 1). Mapping: 'subnet' as ip_range plus
       name/colour/contact keywords.
     vars:
       VERSION: "1"
@@ -292,7 +292,7 @@ tasks:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/enrich-networks-{{.VERSION}}" \
-        mappings:='{"properties":{"net":{"type":"ip_range"},"name":{"type":"keyword"},"colour":{"type":"keyword"},"contact":{"type":"keyword"}}}'
+        mappings:='{"properties":{"subnet":{"type":"ip_range"},"name":{"type":"keyword"},"colour":{"type":"keyword"},"contact":{"type":"keyword"}}}'
 
   enrich:index-fill:
     desc: |
@@ -310,7 +310,7 @@ tasks:
   enrich:policy-put:
     desc: |
       PUT /_enrich/policy/networks-v{VERSION} - define a 'range' enrich policy
-      matching source/dest IPs against the 'net' ip_range field, enriching
+      matching source/dest IPs against the 'subnet' ip_range field, enriching
       with name/colour/contact.
     vars:
       VERSION: "1"
@@ -318,7 +318,7 @@ tasks:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/_enrich/policy/networks-v{{.VERSION}}" \
-        range:='{"indices":"enrich-networks-{{.VERSION}}","match_field":"net","enrich_fields":["name","colour","contact"]}'
+        range:='{"indices":"enrich-networks-{{.VERSION}}","match_field":"subnet","enrich_fields":["name","colour","contact","subnet"]}'
 
   enrich:policy-execute:
     desc: |
@@ -339,15 +339,15 @@ tasks:
       networks-v{VERSION} -> source.network / destination.network.
       max_matches 1 and on_failure handlers keep documents flowing even when
       an IP matches nothing or enrichment breaks. Two 'set' fallbacks then
-      write network.name/colour/contact "unknown" when the IP matched no CIDR.
+      write network.name/colour/contact/subnet "unknown" when the IP matched no CIDR.
     vars:
       VERSION: "1"
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/_ingest/pipeline/logs-cisco_ftd.log@custom" \
-        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name/colour/contact=unknown" \
-        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"source.network.colour","value":"unknown","if":"ctx.source?.network?.colour == null"}},{"set":{"field":"source.network.contact","value":"unknown","if":"ctx.source?.network?.contact == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}},{"set":{"field":"destination.network.colour","value":"unknown","if":"ctx.destination?.network?.colour == null"}},{"set":{"field":"destination.network.contact","value":"unknown","if":"ctx.destination?.network?.contact == null"}}]'
+        description="Enrich src/dst IPs with network metadata (policy networks-v{{.VERSION}}); unmatched IPs get name/colour/contact/subnet=unknown" \
+        processors:='[{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"source.ip","target_field":"source.network","max_matches":1,"ignore_failure":true}},{"enrich":{"policy_name":"networks-v{{.VERSION}}","field":"destination.ip","target_field":"destination.network","max_matches":1,"ignore_failure":true}},{"set":{"field":"source.network.name","value":"unknown","if":"ctx.source?.network?.name == null"}},{"set":{"field":"source.network.colour","value":"unknown","if":"ctx.source?.network?.colour == null"}},{"set":{"field":"source.network.contact","value":"unknown","if":"ctx.source?.network?.contact == null"}},{"set":{"field":"source.network.subnet","value":"unknown","if":"ctx.source?.network?.subnet == null"}},{"set":{"field":"destination.network.name","value":"unknown","if":"ctx.destination?.network?.name == null"}},{"set":{"field":"destination.network.colour","value":"unknown","if":"ctx.destination?.network?.colour == null"}},{"set":{"field":"destination.network.contact","value":"unknown","if":"ctx.destination?.network?.contact == null"}},{"set":{"field":"destination.network.subnet","value":"unknown","if":"ctx.destination?.network?.subnet == null"}}]'
 
   enrich:apply:
     desc: |
