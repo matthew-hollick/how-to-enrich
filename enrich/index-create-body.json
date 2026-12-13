@@ -1,0 +1,10 @@
+{
+  "mappings": {
+    "properties": {
+      "subnet":  { "type": "ip_range" },
+      "name":    { "type": "keyword"  },
+      "colour":  { "type": "keyword"  },
+      "contact": { "type": "keyword"  }
+    }
+  }
+}

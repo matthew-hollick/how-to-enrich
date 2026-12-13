@@ -32,6 +32,9 @@ vars:
   DURATION: "60s"
   SEED: ""
 
+  # Default enrich policy version (CLI override: task enrich:apply VERSION=2)
+  VERSION: "1"
+
   # Prefer the docker CLI plugin; fall back to the standalone docker-compose
   # binary (installed by mise).
   COMPOSE:
@@ -284,22 +287,20 @@ tasks:
   enrich:index-create:
     desc: |
       PUT /enrich-networks-{VERSION} - create the enrich source index for
-      policy version VERSION (default 1). Mapping: 'subnet' as ip_range plus
-      name/colour/contact keywords.
-    vars:
-      VERSION: "1"
+      policy version VERSION (default 1). Mapping lives in
+      enrich/index-create-body.json ('subnet' as ip_range plus
+      name/colour/contact keywords) - edit that file to change the schema.
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
         PUT "{{.ES_URL}}/enrich-networks-{{.VERSION}}" \
-        mappings:='{"properties":{"subnet":{"type":"ip_range"},"name":{"type":"keyword"},"colour":{"type":"keyword"},"contact":{"type":"keyword"}}}'
+        Content-Type:application/json \
+        --raw "$(cat enrich/index-create-body.json)"
 
   enrich:index-fill:
     desc: |
       POST /_bulk - load the CIDR->network documents from
       enrich/networks-v{VERSION}.json into enrich-networks-{VERSION}.
-    vars:
-      VERSION: "1"
     cmds:
       - |
         BODY=$(jq -c '.[] | {index:{}}, .' enrich/networks-v{{.VERSION}}.json)
@@ -312,8 +313,6 @@ tasks:
       PUT /_enrich/policy/networks-v{VERSION} - define a 'range' enrich policy
       matching source/dest IPs against the 'subnet' ip_range field, enriching
       with name/colour/contact.
-    vars:
-      VERSION: "1"
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
@@ -324,8 +323,6 @@ tasks:
     desc: |
       POST /_enrich/policy/networks-v{VERSION}/_execute - materialise the
       enrich index (builds the .enrich-* lookup the processor reads).
-    vars:
-      VERSION: "1"
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
@@ -340,8 +337,6 @@ tasks:
       max_matches 1 and on_failure handlers keep documents flowing even when
       an IP matches nothing or enrichment breaks. Two 'set' fallbacks then
       write network.name/colour/contact/subnet "unknown" when the IP matched no CIDR.
-    vars:
-      VERSION: "1"
     cmds:
       - |
         http --check-status --ignore-stdin -a "elastic:{{.ELASTIC_PASSWORD}}" \
@@ -354,8 +349,6 @@ tasks:
       Apply enrich policy version VERSION end to end: create index, fill it,
       put + execute the policy, repoint the @custom pipeline.
       Usage: task enrich:apply VERSION=2
-    vars:
-      VERSION: "1"
     cmds:
       - task enrich:index-create VERSION={{.VERSION}}
       - task enrich:index-fill VERSION={{.VERSION}}
